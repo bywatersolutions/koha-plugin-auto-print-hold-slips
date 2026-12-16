@@ -1,0 +1,6 @@
+node_modules/
+dist/
+*.kpz
+npm-debug.log*
+junit*.xml
+.DS_Store
