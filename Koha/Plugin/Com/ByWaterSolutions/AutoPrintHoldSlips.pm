@@ -5,11 +5,15 @@ use Modern::Perl;
 use JSON qw(encode_json decode_json);
 use Email::Address;
 
+use C4::Letters qw(GetPreparedLetter);
+
 use Koha::Libraries;
+use Koha::Notice::Template;
+use Koha::Notice::Templates;
 
 use base qw(Koha::Plugins::Base);
 
-our $VERSION = '0.0.1';
+our $VERSION = '0.0.2';
 
 our $metadata = {
     name            => 'Auto Print Hold Slips',
@@ -35,13 +39,187 @@ sub new {
 sub install {
     my ($self) = @_;
 
-    return 1;
+    return $self->_install_default_notice;
 }
 
 sub upgrade {
     my ($self) = @_;
 
+    return $self->_install_default_notice;
+}
+
+sub _install_default_notice {
+    my ($self) = @_;
+
+    my $notice_key = {
+        module                 => 'circulation',
+        code                   => 'AUTO_PRINT_HOLD_SLIP',
+        branchcode             => '',
+        message_transport_type => 'print',
+        lang                   => 'default',
+    };
+
+    return 1 if Koha::Notice::Templates->search($notice_key)->count;
+
+    Koha::Notice::Template->new(
+        {
+            %$notice_key,
+            name    => 'Automatic hold placement slip',
+            title   => 'Hold request',
+            is_html => 1,
+            content => $self->_default_notice_content,
+        }
+    )->store;
+
     return 1;
+}
+
+sub _default_notice_content {
+    return <<'HTML';
+[% USE KohaDates %]
+
+<div style="font-family: Arial, sans-serif; font-size: 14px; padding: 8px;">
+
+    <h2 style="text-align: center;">HOLD REQUEST</h2>
+
+    <h3 style="text-align: center;">
+        [% branch.branchname | html %]
+    </h3>
+
+    <hr />
+
+    <p>
+        <strong>Hold number:</strong>
+        [% reserve.reserve_id | html %]
+        <br />
+
+        <strong>Date placed:</strong>
+        [% reserve.reservedate | $KohaDates %]
+        <br />
+
+        <strong>Pickup library:</strong>
+        [% branch.branchname | html %]
+    </p>
+
+    <hr />
+
+    <h3>Requested title</h3>
+
+    <p>
+        <strong>[% biblio.title | html %]</strong>
+        <br />
+        [% biblio.author | html %]
+    </p>
+
+    [% IF reserve.item_level_hold %]
+        <p>
+            <strong>Hold type:</strong> Item-level hold
+            <br />
+
+            <strong>Barcode:</strong>
+            [% item.barcode | html %]
+            <br />
+
+            <strong>Call number:</strong>
+            [% item.itemcallnumber | html %]
+        </p>
+    [% ELSE %]
+        <p>
+            <strong>Hold type:</strong> Title-level hold
+        </p>
+    [% END %]
+
+    <hr />
+
+    <p style="text-align: center; font-size: 11px;">
+        Automatically generated hold request
+    </p>
+
+</div>
+HTML
+}
+
+
+sub _get_hold_slip_template {
+    my ( $self, $branchcode ) = @_;
+
+    my $key = {
+        module                 => 'circulation',
+        code                   => 'AUTO_PRINT_HOLD_SLIP',
+        message_transport_type => 'print',
+        lang                   => 'default',
+    };
+
+    my $template = Koha::Notice::Templates->search(
+        {
+            %$key,
+            branchcode => $branchcode,
+        }
+    )->next;
+
+    return $template if $template;
+
+    return Koha::Notice::Templates->search(
+        {
+            %$key,
+            branchcode => '',
+        }
+    )->next;
+}
+
+sub _render_hold_slip {
+    my ( $self, $hold ) = @_;
+
+    return unless $hold;
+
+    my $template = $self->_get_hold_slip_template(
+        $hold->branchcode
+    );
+
+    unless ($template) {
+        warn "Auto Print Hold Slips: No notice template found";
+        return;
+    }
+
+    my $objects = {
+        reserve  => $hold,
+        branch   => $hold->pickup_library,
+        biblio   => $hold->biblio,
+        borrower => $hold->patron,
+    };
+
+    if ( my $item = $hold->item ) {
+        $objects->{item} = $item;
+    }
+
+    my $letter = GetPreparedLetter(
+        letter  => $template->unblessed,
+        objects => $objects,
+    );
+
+    return unless $letter && defined $letter->{content};
+    return unless $letter->{content} =~ /\S/;
+
+    return $self->_wrap_hold_slip_html(
+        $letter->{content}
+    );
+}
+
+sub _wrap_hold_slip_html {
+    my ( $self, $content ) = @_;
+
+    return <<"HTML";
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Hold request</title>
+</head>
+<body>
+$content
+</body>
+</html>
+HTML
 }
 
 sub uninstall {
