@@ -1,0 +1,197 @@
+[% USE raw %]
+[% INCLUDE 'doc-head-open.inc' %]
+<title>Auto Print Hold Slips &rsaquo; Plugins &rsaquo; Koha</title>
+[% INCLUDE 'doc-head-close.inc' %]
+</head>
+
+<body id="auto_print_hold_slips_configure" class="plugins">
+
+[% INCLUDE 'header.inc' %]
+[% INCLUDE 'cat-search.inc' %]
+
+<nav id="breadcrumbs" aria-label="Breadcrumb">
+    <ol class="breadcrumb">
+        <li class="breadcrumb-item">
+            <a href="/cgi-bin/koha/mainpage.pl">Home</a>
+        </li>
+        <li class="breadcrumb-item">
+            <a href="/cgi-bin/koha/plugins/plugins-home.pl">Plugins</a>
+        </li>
+        <li class="breadcrumb-item active" aria-current="page">
+            Auto Print Hold Slips
+        </li>
+    </ol>
+</nav>
+
+<div class="main container-fluid">
+    <div class="row">
+        <div class="col-md-10 offset-md-1">
+
+            <h1>Auto Print Hold Slips</h1>
+
+            <p>
+                Configure automatic printing of hold slips when
+                new holds are placed in Koha.
+            </p>
+
+            [% IF saved %]
+                <div class="alert alert-success" role="status">
+                    Configuration saved successfully.
+                </div>
+            [% END %]
+
+            [% IF errors.size %]
+                <div class="alert alert-danger" role="alert">
+                    <p>Configuration could not be saved:</p>
+                    <ul>
+                        [% FOREACH error IN errors %]
+                            <li>[% error | html %]</li>
+                        [% END %]
+                    </ul>
+                </div>
+            [% END %]
+
+            <form method="post"
+                  action="/cgi-bin/koha/plugins/run.pl">
+
+                [% INCLUDE 'csrf-token.inc' %]
+
+                <input type="hidden" name="class"
+                       value="[% CLASS | html %]" />
+
+                <input type="hidden" name="method"
+                       value="configure" />
+
+                <input type="hidden" name="op"
+                       value="cud-save" />
+
+                <fieldset class="rows">
+                    <legend>General settings</legend>
+
+                    <ol>
+                        <li>
+                            <label for="enabled">
+                                Automatic hold slip printing:
+                            </label>
+
+                            [% IF enabled %]
+                                <input type="checkbox"
+                                       name="enabled"
+                                       id="enabled"
+                                       value="1"
+                                       checked="checked" />
+                            [% ELSE %]
+                                <input type="checkbox"
+                                       name="enabled"
+                                       id="enabled"
+                                       value="1" />
+                            [% END %]
+
+                            <div class="hint">
+                                Enable automatic delivery of hold
+                                slips to configured library printers.
+                            </div>
+                        </li>
+                    </ol>
+                </fieldset>
+
+                <fieldset>
+                    <legend>Library printer configuration</legend>
+
+                    <p>
+                        Enter the email address associated with each
+                        library's printer. Hold slips will be sent to
+                        the printer configured for the hold's pickup
+                        library.
+                    </p>
+
+                    <p>
+                        Leave an email address blank to disable
+                        automatic printing for that library.
+                    </p>
+
+
+                    <div class="mb-3">
+                        <label for="library-filter">
+                            Filter libraries:
+                        </label>
+                        <input type="search"
+                               id="library-filter"
+                               class="form-control"
+                               placeholder="Search by library name or code" />
+                    </div>
+
+                    <table id="library-printers" class="table table-striped">
+                        <thead>
+                            <tr>
+                                <th scope="col">Library</th>
+                                <th scope="col">Library code</th>
+                                <th scope="col">Printer email address</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            [% FOREACH library IN libraries %]
+                                <tr>
+                                    <th scope="row" class="text-start">
+                                        [% library.branchname | html %]
+                                    </th>
+                                    <td>
+                                        [% library.branchcode | html %]
+                                    </td>
+                                    <td>
+                                        <input
+                                            type="email"
+                                            class="form-control"
+                                            name="printer_[% library.branchcode | html %]"
+                                            id="printer_[% library.branchcode | html %]"
+                                            value="[% library.printer_email | html %]"
+                                            aria-label="Printer email address for [% library.branchname | html %]"
+                                            maxlength="254"
+                                        />
+                                    </td>
+                                </tr>
+                            [% END %]
+                        </tbody>
+                    </table>
+                </fieldset>
+
+                <fieldset class="action">
+                    <button type="submit" class="btn btn-primary">
+                        Save settings
+                    </button>
+
+                    <a class="cancel"
+                       href="/cgi-bin/koha/plugins/plugins-home.pl">
+                        Cancel
+                    </a>
+                </fieldset>
+
+            </form>
+        </div>
+    </div>
+</div>
+
+
+<script>
+    document.addEventListener("DOMContentLoaded", function () {
+        const filter = document.getElementById("library-filter");
+        const rows = document.querySelectorAll(
+            "#library-printers tbody tr"
+        );
+
+        filter.addEventListener("input", function () {
+            const query = filter.value.trim().toLowerCase();
+
+            rows.forEach(function (row) {
+                const name = row.cells[0].textContent.toLowerCase();
+                const code = row.cells[1].textContent.toLowerCase();
+
+                row.hidden = !(
+                    name.includes(query) || code.includes(query)
+                );
+            });
+        });
+    });
+</script>
+
+[% INCLUDE 'intranet-bottom.inc' %]
