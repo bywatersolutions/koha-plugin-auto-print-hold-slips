@@ -20,17 +20,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - koha-branch: "26.05.x"
-            koha-image: "26.05"
-          - koha-branch: "main"
-            koha-image: "main"
+        koha-version: [main, stable]
 
     steps:
       - name: Checkout plugin code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Get Koha Version Branch Name
+        id: koha-version
+        uses: bywatersolutions/github-action-koha-get-version-by-label@v2
+        with:
+          version-label: "${{ matrix.koha-version }}"
 
       - name: Set up environment variables
         run: |
@@ -39,36 +41,38 @@ jobs:
           echo "SYNC_REPO=$(pwd)/../kohaclone" >> "$GITHUB_ENV"
           echo "KTD_HOME=$(pwd)/../koha-testing-docker" >> "$GITHUB_ENV"
 
-      - name: Check out Koha
+      - name: Check out Koha and koha-testing-docker
         run: |
           cd ..
+
           git clone \
-            --branch "${{ matrix.koha-branch }}" \
+            --branch "${{ steps.koha-version.outputs.current-branch-name }}" \
             --single-branch \
             --depth 1 \
             https://github.com/Koha-Community/Koha.git \
             kohaclone
 
-      - name: Install koha-testing-docker
-        run: |
-          cd ..
-          git clone https://gitlab.com/koha-community/koha-testing-docker.git
-          cd koha-testing-docker
-          cp env/defaults.env .env
-          echo "$(pwd)/bin" >> "$GITHUB_PATH"
+          git clone --depth 1 \
+            https://gitlab.com/koha-community/koha-testing-docker.git
 
-      - name: Launch KTD instance with plugins support
+          cp "$KTD_HOME/env/defaults.env" "$KTD_HOME/.env"
+
+          echo "$KTD_HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Start koha-testing-docker
         run: |
           cd "$KTD_HOME"
-          export LOCAL_USER_ID=$(id -u)
-          export SKIP_L10N=yes
-          export KOHA_IMAGE="${{ matrix.koha-image }}"
+
+          export LOCAL_USER_ID="$(id -u)"
+          export KOHA_IMAGE="${{ matrix.koha-version == 'main' && 'main' || steps.koha-version.outputs.version-major-minor }}"
+
+          echo "Using koha/koha-testing:$KOHA_IMAGE"
+
+          sudo sysctl -w vm.max_map_count=262144
+
           ktd --name auto-print-hold-slips --plugins up -d
 
-      - name: Wait for KTD to be ready
-        run: |
-          cd "$KTD_HOME"
-          ktd --name auto-print-hold-slips --wait-ready 240
+          ktd --name auto-print-hold-slips --wait-ready 900
 
       - name: Install plugins
         run: |
@@ -99,10 +103,8 @@ jobs:
       - name: Show logs on failure
         if: failure()
         run: |
-          ktd --name auto-print-hold-slips --list || true
-          ktd --name auto-print-hold-slips --shell --run \
-            "tail -50 /var/log/koha/kohadev/plack-intranet-error.log" || true
-          docker logs auto-print-hold-slips-koha-1 --tail 50 || true
+          docker ps -a
+          docker logs auto-print-hold-slips-koha-1 2>&1 | tail -200 || true
 
       - name: Cleanup KTD instance
         if: always()
@@ -120,7 +122,7 @@ jobs:
 
     steps:
       - name: Checkout plugin code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
@@ -129,9 +131,22 @@ jobs:
           TAG_COMMIT=$(git rev-list -n 1 "$GITHUB_REF")
           git merge-base --is-ancestor "$TAG_COMMIT" origin/main
 
+      - name: Parse release information
+        id: myvars
+        run: |
+          GITHUB_REPO="${GITHUB_REPOSITORY#*/}"
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+
+          echo "github_repo=$GITHUB_REPO" >> "$GITHUB_OUTPUT"
+          echo "tag_version=$TAG_VERSION" >> "$GITHUB_OUTPUT"
+
+          echo "Repository: $GITHUB_REPO"
+          echo "Release version: $TAG_VERSION"
+
       - name: Verify plugin version matches release tag
         run: |
           TAG_VERSION="${GITHUB_REF_NAME#v}"
+
           PLUGIN_VERSION=$(grep -oP "our \\\$VERSION = '\K[^']+" \
             Koha/Plugin/Com/ByWaterSolutions/AutoPrintHoldSlips.pm)
 
@@ -140,23 +155,24 @@ jobs:
 
           test "$TAG_VERSION" = "$PLUGIN_VERSION"
 
-      - name: Build Koha plugin KPZ
+      - name: Build Koha Plugin kpz artifact
         id: kpz
+        uses: bywatersolutions/github-action-koha-plugin-create-kpz@v3
+        with:
+          release-version: ${{ steps.myvars.outputs.tag_version }}
+          release-name: ${{ steps.myvars.outputs.github_repo }}
+          minimum-version: "26.05.00.000"
+          plugin-module: "Koha/Plugin/Com/ByWaterSolutions/AutoPrintHoldSlips.pm"
+
+      - name: Verify KPZ package
         run: |
-          docker run --rm \
-            -v "${PWD}:/plugin" \
-            registry.gitlab.com/thekesolutions/tools/koha-plugin-builder
+          echo "FILENAME: ${{ steps.kpz.outputs.filename }}"
+          unzip -t "${{ steps.kpz.outputs.filename }}"
+          unzip -l "${{ steps.kpz.outputs.filename }}"
+          ls -alh
 
-          shopt -s nullglob
-          files=(*.kpz)
-
-          test "${#files[@]}" -eq 1
-
-          unzip -t "${files[0]}"
-          echo "filename=${files[0]}" >> "$GITHUB_OUTPUT"
-
-      - name: Publish GitHub release
-        uses: softprops/action-gh-release@v3
+      - name: Release
+        uses: softprops/action-gh-release@v2
         with:
           prerelease: ${{ startsWith(github.ref_name, 'v0.') }}
           files: |
