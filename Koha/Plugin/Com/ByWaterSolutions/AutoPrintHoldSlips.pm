@@ -14,7 +14,7 @@ use Koha::Notice::Templates;
 
 use base qw(Koha::Plugins::Base);
 
-our $VERSION = '0.9.0';
+our $VERSION = '0.9.1';
 
 our $metadata = {
     name            => 'Auto Print Hold Slips',

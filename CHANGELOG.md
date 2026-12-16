@@ -1,5 +1,12 @@
 # Changelog
 
+## Version 0.9.1 - 2026-12-16
+
+### Fixed
+
+- Added missing KPZ build configuration.
+- Synchronized plugin and package release versions.
+
 ## Version 0.9.0 - 2026-12-16
 
 Initial demonstration release.
