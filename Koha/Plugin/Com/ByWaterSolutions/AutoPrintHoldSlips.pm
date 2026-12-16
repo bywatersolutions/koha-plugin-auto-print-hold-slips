@@ -106,10 +106,13 @@ sub _default_notice_content {
 
     <h3>Requested title</h3>
 
+    [% SET slip_title = biblio.title %]
+    [% SET slip_author = biblio.author %]
+
     <p>
-        <strong>[% biblio.title | html %]</strong>
+        <strong>[% slip_title | $Remove_MARC_punctuation | html %]</strong>
         <br />
-        [% biblio.author | html %]
+        [% slip_author | $Remove_MARC_punctuation | html %]
     </p>
 
     [% IF reserve.item_level_hold %]
