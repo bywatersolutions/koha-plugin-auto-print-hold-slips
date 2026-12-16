@@ -5,9 +5,10 @@ use Modern::Perl;
 use JSON qw(encode_json decode_json);
 use Email::Address;
 
-use C4::Letters qw(GetPreparedLetter);
+use C4::Letters qw(EnqueueLetter GetPreparedLetter);
 
 use Koha::Libraries;
+use Koha::Logger;
 use Koha::Notice::Template;
 use Koha::Notice::Templates;
 
@@ -220,6 +221,119 @@ $content
 </body>
 </html>
 HTML
+}
+
+sub after_hold_action {
+    my ( $self, $params ) = @_;
+
+    return unless $params;
+    return unless ( $params->{action} // '' ) eq 'place';
+
+    my $hold = $params->{payload}->{hold};
+
+    return unless $hold;
+
+    my $message_id;
+
+    my $success = eval {
+        $message_id = $self->_process_hold($hold);
+        1;
+    };
+
+    unless ($success) {
+        Koha::Logger->get->error(
+            "Auto Print Hold Slips: Failed to process hold "
+                . $hold->reserve_id
+        );
+
+        return;
+    }
+
+    return $message_id;
+}
+
+sub _process_hold {
+    my ( $self, $hold ) = @_;
+
+    my $config = $self->_get_config;
+
+    return unless $config->{enabled};
+
+    my $branchcode = $hold->branchcode;
+
+    my $printer_email =
+        $config->{printers}->{$branchcode};
+
+    return unless defined $printer_email
+        && length $printer_email;
+
+    unless ( $self->_valid_printer_email($printer_email) ) {
+        Koha::Logger->get->warn(
+            "Auto Print Hold Slips: Invalid printer email "
+                . "configuration for library $branchcode"
+        );
+
+        return;
+    }
+
+    my $html = $self->_render_hold_slip($hold);
+
+    unless ( defined $html && $html =~ /\S/ ) {
+        Koha::Logger->get->warn(
+            "Auto Print Hold Slips: Unable to render hold "
+                . $hold->reserve_id
+        );
+
+        return;
+    }
+
+    return $self->_queue_hold_slip(
+        $hold,
+        $printer_email,
+        $html
+    );
+}
+
+sub _queue_hold_slip {
+    my ( $self, $hold, $printer_email, $html ) = @_;
+
+    my $reserve_id = $hold->reserve_id;
+    my $library    = $hold->pickup_library;
+
+    my $letter = {
+        code    => 'AUTO_PRINT_HOLD_SLIP',
+        title   => "Hold request $reserve_id",
+        content => 'An automatically generated hold slip is attached.',
+        is_html => 0,
+    };
+
+    my $attachment = {
+        filename => "hold-slip-$reserve_id.html",
+        type     => 'text/html',
+        content  => $html,
+    };
+
+    my $message_id = EnqueueLetter(
+        {
+            letter                 => $letter,
+            borrowernumber         => undef,
+            message_transport_type => 'email',
+            to_address             => $printer_email,
+            from_address           => $library->from_email_address,
+            attachments            => [$attachment],
+        }
+    );
+
+    unless ($message_id) {
+        Koha::Logger->get->warn(
+            "Auto Print Hold Slips: Failed to queue slip "
+                . "for hold $reserve_id"
+        );
+
+        return;
+    }
+
+    return $message_id;
 }
 
 sub uninstall {
