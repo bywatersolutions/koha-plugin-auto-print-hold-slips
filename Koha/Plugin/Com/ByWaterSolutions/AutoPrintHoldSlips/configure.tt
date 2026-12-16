@@ -34,6 +34,21 @@
                 new holds are placed in Koha.
             </p>
 
+            <div class="alert alert-info">
+                <p>
+                    Hold slips are delivered as HTML email attachments
+                    through Koha's message queue. Delivery timing depends
+                    on the message queue processing schedule.
+                </p>
+                <p>
+                    Customize the automatic hold placement slip
+                    (AUTO_PRINT_HOLD_SLIP) under
+                    <a href="/cgi-bin/koha/tools/letter.pl">
+                        Notices and slips
+                    </a>.
+                </p>
+            </div>
+
             [% IF saved %]
                 <div class="alert alert-success" role="status">
                     Configuration saved successfully.

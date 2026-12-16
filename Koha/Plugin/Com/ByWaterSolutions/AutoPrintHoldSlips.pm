@@ -194,8 +194,11 @@ sub _render_hold_slip {
     }
 
     my $letter = GetPreparedLetter(
-        letter  => $template->unblessed,
-        objects => $objects,
+        letter                 => $template->unblessed,
+        objects                => $objects,
+        branchcode             => $hold->branchcode,
+        message_transport_type => 'print',
+        lang                   => 'default',
     );
 
     return unless $letter && defined $letter->{content};
@@ -226,8 +229,9 @@ HTML
 sub after_hold_action {
     my ( $self, $params ) = @_;
 
-    return unless $params;
+    return unless ref($params) eq 'HASH';
     return unless ( $params->{action} // '' ) eq 'place';
+    return unless ref( $params->{payload} ) eq 'HASH';
 
     my $hold = $params->{payload}->{hold};
 
@@ -347,6 +351,7 @@ sub _valid_printer_email {
     my ( $self, $email ) = @_;
 
     return 0 unless defined $email && length $email;
+    return 0 if length($email) > 254;
     return 0 if $email =~ /[\r\n]/;
 
     my @addresses = Email::Address->parse($email);
