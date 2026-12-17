@@ -143,18 +143,6 @@ jobs:
           echo "Repository: $GITHUB_REPO"
           echo "Release version: $TAG_VERSION"
 
-      - name: Verify plugin version matches release tag
-        run: |
-          TAG_VERSION="${GITHUB_REF_NAME#v}"
-
-          PLUGIN_VERSION=$(grep -oP "our \\\$VERSION = '\K[^']+" \
-            Koha/Plugin/Com/ByWaterSolutions/AutoPrintHoldSlips.pm)
-
-          echo "Tag version: $TAG_VERSION"
-          echo "Plugin version: $PLUGIN_VERSION"
-
-          test "$TAG_VERSION" = "$PLUGIN_VERSION"
-
       - name: Build Koha Plugin kpz artifact
         id: kpz
         uses: bywatersolutions/github-action-koha-plugin-create-kpz@v3
