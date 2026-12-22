@@ -108,6 +108,9 @@ my $pickup = $builder->build_object({
 
 my $other_library = $builder->build_object({
     class => 'Koha::Libraries',
+    value => {
+        branchname => 'Test Holding Library',
+    },
 });
 
 subtest 'Library-specific notice selection' => sub {
@@ -155,6 +158,7 @@ my $biblio = $builder->build_sample_biblio({
 
 my $item = $builder->build_sample_item({
     biblionumber => $biblio->biblionumber,
+    holdingbranch => $other_library->branchcode,
     barcode      => 'AUTO-PRINT-TEST-001',
     itemcallnumber => 'TEST 123',
 });
@@ -306,7 +310,9 @@ subtest 'Customized notice rendering' => sub {
         name       => 'Custom library hold slip',
         title      => 'Custom hold request',
         is_html    => 1,
-        content    => '<p>CUSTOM SLIP [% reserve.reserve_id %]</p>',
+        content    => '<p>CUSTOM SLIP [% reserve.reserve_id %]</p>'
+            . '<p>Pickup: [% branch.branchname | html %]</p>'
+            . '<p>Holding: [% holding_library.branchname | html %]</p>',
     })->store;
 
     my $html = $plugin->_render_hold_slip($hold);
@@ -315,6 +321,18 @@ subtest 'Customized notice rendering' => sub {
         $html,
         qr/CUSTOM SLIP @{[$hold->reserve_id]}/,
         'Custom notice rendered with hold information'
+    );
+
+    like(
+        $html,
+        qr/Pickup: Test Pickup Library/,
+        'Pickup library remains available in custom notice'
+    );
+
+    like(
+        $html,
+        qr/Holding: Test Holding Library/,
+        'Holding library available in custom notice'
     );
 };
 

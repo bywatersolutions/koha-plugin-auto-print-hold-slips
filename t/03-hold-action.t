@@ -19,6 +19,26 @@ use Koha::Plugin::Com::ByWaterSolutions::AutoPrintHoldSlips;
     }
 
     sub branchcode {
+        return 'FFL';
+    }
+
+    sub item_level_hold {
+        return 1;
+    }
+
+    sub item {
+        return Local::TestItem->new;
+    }
+}
+
+{
+    package Local::TestItem;
+
+    sub new {
+        return bless {}, shift;
+    }
+
+    sub holdingbranch {
         return 'CPL';
     }
 }
@@ -160,7 +180,7 @@ subtest 'Automatic printing disabled' => sub {
     is($queue_calls, 0, 'No email queued');
 };
 
-subtest 'Pickup library has no configured printer' => sub {
+subtest 'Holding library has no configured printer' => sub {
 
     $config = {
         enabled  => 1,
@@ -174,7 +194,7 @@ subtest 'Pickup library has no configured printer' => sub {
 
     ok(
         !defined $plugin->_process_hold($hold),
-        'Unconfigured pickup library ignored'
+        'Unconfigured holding library ignored'
     );
 
     is($render_calls, 0, 'No slip rendered');
@@ -202,7 +222,7 @@ subtest 'Invalid configured printer address' => sub {
     is($queue_calls, 0, 'No email queued');
 };
 
-subtest 'Valid pickup library printer routing' => sub {
+subtest 'Valid holding library printer routing' => sub {
 
     $config = {
         enabled  => 1,
@@ -235,7 +255,7 @@ subtest 'Valid pickup library printer routing' => sub {
     is(
         $queue_args[1],
         'centerville@example.invalid',
-        'Pickup library printer selected'
+        'Holding library printer selected'
     );
 
     is(
@@ -276,6 +296,155 @@ subtest 'Queue failure' => sub {
     );
 
     is($queue_calls, 1, 'Queue attempted once');
+};
+
+subtest 'Ineligible holds do not generate slips' => sub {
+
+    my $hold_mock = Test::MockModule->new('Local::TestHold', no_auto => 1);
+    my $item_mock = Test::MockModule->new('Local::TestItem', no_auto => 1);
+
+    $config = {
+        enabled         => 1,
+        delivery_method => 'queued',
+        printers        => {
+            CPL => 'printer@example.invalid',
+        },
+    };
+
+    $render_calls = 0;
+    $queue_calls = 0;
+
+    $hold_mock->mock(item_level_hold => sub { return 0; });
+
+    ok(
+        !defined $plugin->_process_hold($hold),
+        'Title-level hold with assigned item ignored'
+    );
+
+    $hold_mock->mock(item_level_hold => sub { return 1; });
+    $hold_mock->mock(item => sub { return undef; });
+
+    ok(
+        !defined $plugin->_process_hold($hold),
+        'Hold without an item ignored'
+    );
+
+    $hold_mock->unmock('item');
+
+    $item_mock->mock(holdingbranch => sub { return undef; });
+
+    ok(
+        !defined $plugin->_process_hold($hold),
+        'Item without holding library ignored'
+    );
+
+    is($render_calls, 0, 'No ineligible slips rendered');
+    is($queue_calls, 0, 'No ineligible emails queued');
+
+    $hold_mock->unmock_all;
+    $item_mock->unmock_all;
+};
+
+subtest 'Configurable email delivery' => sub {
+
+    my @sent_ids;
+
+    $mock->mock(
+        _send_hold_slip => sub {
+            my ( $self, $message_id ) = @_;
+            push @sent_ids, $message_id;
+            return 1;
+        }
+    );
+
+    $config = {
+        enabled         => 1,
+        delivery_method => 'queued',
+        printers        => {
+            CPL => 'printer@example.invalid',
+        },
+    };
+
+    $rendered_html = '<html>Test hold slip</html>';
+    $queue_result = 456;
+
+    is(
+        $plugin->_process_hold($hold),
+        456,
+        'Queued delivery returns message ID'
+    );
+
+    is(scalar @sent_ids, 0, 'No immediate send');
+
+    $config->{delivery_method} = 'immediate';
+
+    is(
+        $plugin->_process_hold($hold),
+        456,
+        'Immediate delivery returns message ID'
+    );
+
+    is_deeply(
+        \@sent_ids,
+        [456],
+        'Only newly queued message sent immediately'
+    );
+
+    $queue_result = undef;
+
+    ok(
+        !defined $plugin->_process_hold($hold),
+        'Queue failure returns no message ID'
+    );
+
+    is(
+        scalar @sent_ids,
+        1,
+        'Queue failure does not trigger another send'
+    );
+
+    $queue_result = 456;
+
+    $mock->unmock('_send_hold_slip');
+};
+
+subtest 'Immediate delivery uses Koha message API' => sub {
+
+    my @calls;
+
+    $mock->mock(
+        SendQueuedMessages => sub {
+            push @calls, shift;
+            return 1;
+        }
+    );
+
+    is(
+        $plugin->_send_hold_slip(456),
+        1,
+        'Successful delivery reported'
+    );
+
+    is_deeply(
+        \@calls,
+        [{ message_id => 456 }],
+        'Only the requested message is processed'
+    );
+
+    $mock->mock(
+        SendQueuedMessages => sub {
+            die 'Simulated SMTP exception';
+        }
+    );
+
+    my $success = eval {
+        $plugin->_send_hold_slip(456);
+        1;
+    };
+
+    ok($success, 'Delivery exception contained');
+
+    $mock->unmock('SendQueuedMessages');
 };
 
 subtest 'Processing exception does not interrupt hold placement' => sub {
