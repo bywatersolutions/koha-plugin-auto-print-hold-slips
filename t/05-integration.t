@@ -4,6 +4,11 @@ use Modern::Perl;
 use utf8;
 
 use Test::More;
+use Test::MockModule;
+
+use C4::Letters qw(SendQueuedMessages);
+use Koha::Email;
+use t::lib::Mocks;
 use Email::MIME;
 use JSON qw(encode_json);
 
@@ -50,7 +55,9 @@ my $home = $builder->build_object({
 my $holding = $builder->build_object({
     class => 'Koha::Libraries',
     value => {
-        branchname => 'Test Item Holding Library',
+        branchname       => 'Test Item Holding Library',
+        branchemail      => 'sender@example.invalid',
+        branchreturnpath => 'sender@example.invalid',
     },
 });
 
@@ -94,12 +101,15 @@ $notice->content(
 
 sub set_configuration {
 
-    my ($enabled, $printers) = @_;
+    my ($enabled, $printers, $delivery_method) = @_;
+
+    $delivery_method //= 'queued';
 
     $plugin->store_data({
         configuration => encode_json({
-            enabled  => $enabled,
-            printers => $printers,
+            enabled         => $enabled,
+            delivery_method => $delivery_method,
+            printers        => $printers,
         }),
     });
 }
@@ -115,7 +125,7 @@ sub place_test_hold {
 
     my $item = $builder->build_sample_item({
         biblionumber  => $biblio->biblionumber,
-        homebranch    => $holding->branchcode,
+        homebranch    => $home->branchcode,
         holdingbranch => $holding->branchcode,
     });
 
@@ -189,8 +199,8 @@ subtest 'Item-level hold placement' => sub {
 
     is(
         $message->to_address,
-        'pickup@example.invalid',
-        'Email routed to pickup library printer'
+        'holding@example.invalid',
+        'Email routed to holding library printer'
     );
 
     isnt(
@@ -201,8 +211,8 @@ subtest 'Item-level hold placement' => sub {
 
     isnt(
         $message->to_address,
-        'holding@example.invalid',
-        'Item holding library printer not selected'
+        'pickup@example.invalid',
+        'Hold pickup library printer not selected'
     );
 
     is(
@@ -245,6 +255,121 @@ subtest 'Item-level hold placement' => sub {
     }
 };
 
+subtest 'Immediate email delivery' => sub {
+
+    t::lib::Mocks::mock_preference('SendAllEmailsTo', '');
+    t::lib::Mocks::mock_preference('NoticeBcc', '');
+
+    my @sent_emails;
+
+    my $email_mock = Test::MockModule->new('Koha::Email');
+
+    $email_mock->mock(
+        send_or_die => sub {
+            my ($email) = @_;
+
+            push @sent_emails, {
+                to      => $email->email->header('To'),
+                subject => $email->email->header('Subject'),
+            };
+
+            return 1;
+        }
+    );
+
+    # Create a separate pending message to ensure immediate
+    # delivery does not process other queued messages.
+
+    set_configuration(1, \%printers, 'queued');
+
+    my $queued_hold_id = place_test_hold(1);
+
+    ok($queued_hold_id, 'Separate queued hold created');
+    return unless $queued_hold_id;
+
+    push @created_holds, $queued_hold_id;
+
+    my $pending = queued_messages($queued_hold_id)->next;
+
+    ok($pending, 'Separate pending message exists');
+    return unless $pending;
+
+    push @created_messages, $pending->message_id;
+
+    is($pending->status, 'pending', 'Queued message pending');
+    is(scalar @sent_emails, 0, 'Queued delivery does not send');
+
+    # Switch to immediate delivery.
+
+    set_configuration(1, \%printers, 'immediate');
+
+    my $reserve_id = place_test_hold(1);
+
+    ok($reserve_id, 'Immediate delivery hold placed');
+    return unless $reserve_id;
+
+    push @created_holds, $reserve_id;
+
+    my $messages = queued_messages($reserve_id);
+
+    is($messages->count, 1, 'Exactly one message created');
+
+    my $message = $messages->next;
+
+    ok($message, 'Immediate delivery message exists');
+    return unless $message;
+
+    push @created_messages, $message->message_id;
+
+    is(
+        $message->status,
+        'sent',
+        'Message marked sent during hold placement'
+    );
+
+    is(
+        scalar @sent_emails,
+        1,
+        'Exactly one email sent immediately'
+    );
+
+    is(
+        $sent_emails[0]->{to},
+        'holding@example.invalid',
+        'Email delivered to holding library printer'
+    );
+
+    is(
+        $sent_emails[0]->{subject},
+        "Hold request $reserve_id",
+        'Correct hold slip delivered'
+    );
+
+    is(
+        Koha::Notice::Messages->find(
+            $pending->message_id
+        )->status,
+        'pending',
+        'Unrelated queued message remains pending'
+    );
+
+    # Attempt to process the already delivered message again.
+
+    my $processed = SendQueuedMessages({
+        message_id => $message->message_id,
+    });
+
+    is($processed, 0, 'Already sent message skipped');
+
+    is(
+        scalar @sent_emails,
+        1,
+        'Already sent message not delivered again'
+    );
+
+    set_configuration(1, \%printers, 'queued');
+};
+
 subtest 'Title-level hold placement' => sub {
 
     my $reserve_id = place_test_hold(0);
@@ -268,58 +393,11 @@ subtest 'Title-level hold placement' => sub {
         'No specific item assigned'
     );
 
-    my $messages = queued_messages($reserve_id);
-
     is(
-        $messages->count,
-        1,
-        'Exactly one email queued'
+        queued_messages($reserve_id)->count,
+        0,
+        'Title-level hold does not generate a printer email'
     );
-
-    my $message = $messages->next;
-
-    return unless $message;
-
-    push @created_messages, $message->message_id;
-
-    is(
-        $message->to_address,
-        'pickup@example.invalid',
-        'Correct pickup library printer'
-    );
-
-    my $mime = Email::MIME->new($message->content);
-
-    my @attachments;
-
-    $mime->walk_parts(sub {
-
-        my ($part) = @_;
-
-        push @attachments, $part
-            if defined $part->filename;
-    });
-
-    is(
-        scalar @attachments,
-        1,
-        'Exactly one attachment generated'
-    );
-
-    if (@attachments == 1) {
-
-        like(
-            $attachments[0]->body,
-            qr/Title-level hold/,
-            'Title-level slip generated'
-        );
-
-        unlike(
-            $attachments[0]->body,
-            qr/Barcode:/,
-            'Barcode omitted from title-level slip'
-        );
-    }
 };
 
 subtest 'Automatic printing disabled' => sub {
@@ -341,11 +419,11 @@ subtest 'Automatic printing disabled' => sub {
     );
 };
 
-subtest 'Pickup library has no configured printer' => sub {
+subtest 'Holding library has no configured printer' => sub {
 
     my %other_printers = %printers;
 
-    delete $other_printers{$pickup->branchcode};
+    delete $other_printers{$holding->branchcode};
 
     set_configuration(1, \%other_printers);
 
@@ -360,7 +438,7 @@ subtest 'Pickup library has no configured printer' => sub {
     is(
         queued_messages($reserve_id)->count,
         0,
-        'No email queued for unconfigured pickup library'
+        'No email queued for unconfigured holding library'
     );
 };
 

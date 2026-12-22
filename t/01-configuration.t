@@ -29,6 +29,12 @@ subtest 'Default configuration' => sub {
         'Automatic printing is disabled by default'
     );
 
+    is(
+        $config->{delivery_method},
+        'queued',
+        'Queued delivery is the default'
+    );
+
     is_deeply(
         $config->{printers},
         {},
@@ -39,8 +45,9 @@ subtest 'Default configuration' => sub {
 subtest 'Stored configuration' => sub {
 
     my $expected = {
-        enabled  => 1,
-        printers => {
+        enabled         => 1,
+        delivery_method => 'immediate',
+        printers        => {
             CPL => 'centerville@example.invalid',
             FFL => 'fairfield@example.invalid',
         },
@@ -56,6 +63,55 @@ subtest 'Stored configuration' => sub {
         $plugin->_get_config,
         $expected,
         'Stored configuration is decoded correctly'
+    );
+};
+
+subtest 'Legacy configuration compatibility' => sub {
+
+    $mock->mock(
+        retrieve_data => sub {
+            return encode_json({
+                enabled => 1,
+                printers => {
+                    CPL => 'printer@example.invalid',
+                },
+            });
+        }
+    );
+
+    my $config = $plugin->_get_config;
+
+    is(
+        $config->{delivery_method},
+        'queued',
+        'Legacy configuration defaults to queued delivery'
+    );
+
+    is($config->{enabled}, 1, 'Enabled setting preserved');
+
+    is(
+        $config->{printers}->{CPL},
+        'printer@example.invalid',
+        'Existing printer configuration preserved'
+    );
+};
+
+subtest 'Invalid stored delivery method' => sub {
+
+    $mock->mock(
+        retrieve_data => sub {
+            return encode_json({
+                enabled         => 1,
+                delivery_method => 'invalid',
+                printers        => {},
+            });
+        }
+    );
+
+    is(
+        $plugin->_get_config->{delivery_method},
+        'queued',
+        'Invalid delivery method defaults to queued'
     );
 };
 

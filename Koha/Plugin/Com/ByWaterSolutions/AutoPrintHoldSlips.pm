@@ -5,7 +5,7 @@ use Modern::Perl;
 use JSON qw(encode_json decode_json);
 use Email::Address;
 
-use C4::Letters qw(EnqueueLetter GetPreparedLetter);
+use C4::Letters qw(EnqueueLetter GetPreparedLetter SendQueuedMessages);
 
 use Koha::Libraries;
 use Koha::Logger;
@@ -14,17 +14,17 @@ use Koha::Notice::Templates;
 
 use base qw(Koha::Plugins::Base);
 
-our $VERSION = '0.9.1';
+our $VERSION = '1.1.0';
 
 our $metadata = {
     name            => 'Auto Print Hold Slips',
     author          => 'Laura Escamilla',
     date_authored   => '2026-12-16',
-    date_updated    => '2026-12-16',
+    date_updated    => '2026-12-22',
     minimum_version => '26.05.00.000',
     maximum_version => undef,
     version         => $VERSION,
-    description     => 'Automatically generates and emails custom hold slips to configured library printers when holds are placed.',
+    description     => 'Automatically generates and emails custom item-level hold slips to holding library printers using immediate or queued delivery.',
 };
 
 sub new {
@@ -194,6 +194,8 @@ sub _render_hold_slip {
 
     if ( my $item = $hold->item ) {
         $objects->{item} = $item;
+        $objects->{holding_library} =
+            Koha::Libraries->find( $item->holdingbranch );
     }
 
     my $letter = GetPreparedLetter(
@@ -266,7 +268,15 @@ sub _process_hold {
 
     return unless $config->{enabled};
 
-    my $branchcode = $hold->branchcode;
+    # Only item-level holds have a specific item to retrieve.
+    return unless $hold->item_level_hold;
+
+    my $item = $hold->item;
+    return unless $item;
+
+    # Send the slip to the library currently holding the item.
+    my $branchcode = $item->holdingbranch;
+    return unless defined $branchcode && length $branchcode;
 
     my $printer_email =
         $config->{printers}->{$branchcode};
@@ -294,18 +304,34 @@ sub _process_hold {
         return;
     }
 
-    return $self->_queue_hold_slip(
+    my $message_id = $self->_queue_hold_slip(
         $hold,
         $printer_email,
         $html
     );
+
+    return unless $message_id;
+
+    if ( ( $config->{delivery_method} // 'queued' ) eq 'immediate' ) {
+        $self->_send_hold_slip($message_id);
+    }
+
+    return $message_id;
 }
 
 sub _queue_hold_slip {
     my ( $self, $hold, $printer_email, $html ) = @_;
 
     my $reserve_id = $hold->reserve_id;
-    my $library    = $hold->pickup_library;
+
+    my $item = $hold->item;
+    return unless $item;
+
+    my $branchcode = $item->holdingbranch;
+    return unless defined $branchcode && length $branchcode;
+
+    my $library = Koha::Libraries->find($branchcode);
+    return unless $library;
 
     my $letter = {
         code    => 'AUTO_PRINT_HOLD_SLIP',
@@ -343,6 +369,25 @@ sub _queue_hold_slip {
     return $message_id;
 }
 
+sub _send_hold_slip {
+    my ( $self, $message_id ) = @_;
+
+    return unless $message_id;
+
+    my $sent = eval {
+        SendQueuedMessages( { message_id => $message_id } );
+    };
+
+    unless ($sent) {
+        Koha::Logger->get->warn(
+            "Auto Print Hold Slips: Immediate delivery unsuccessful "
+                . "for message $message_id"
+        );
+    }
+
+    return $sent;
+}
+
 sub uninstall {
     my ($self) = @_;
 
@@ -370,11 +415,19 @@ sub _get_config {
     my $stored = $self->retrieve_data('configuration');
 
     return {
-        enabled  => 0,
-        printers => {},
+        enabled         => 0,
+        delivery_method => 'queued',
+        printers        => {},
     } unless $stored;
 
-    return decode_json($stored);
+    my $config = decode_json($stored);
+
+    $config->{delivery_method} =
+        ( $config->{delivery_method} // '' ) eq 'immediate'
+        ? 'immediate'
+        : 'queued';
+
+    return $config;
 }
 
 sub configure {
@@ -417,9 +470,21 @@ sub configure {
             $printers{$branchcode} = $email;
         }
 
+        my $delivery_method =
+            scalar $cgi->param('delivery_method') // 'queued';
+
+        unless (
+            $delivery_method eq 'queued'
+            || $delivery_method eq 'immediate'
+        ) {
+            push @errors, 'Invalid email delivery method';
+            $delivery_method = 'queued';
+        }
+
         $config = {
-            enabled  => $cgi->param('enabled') ? 1 : 0,
-            printers => \%printers,
+            enabled         => $cgi->param('enabled') ? 1 : 0,
+            delivery_method => $delivery_method,
+            printers        => \%printers,
         };
 
         unless (@errors) {
@@ -444,7 +509,8 @@ sub configure {
     );
 
     $template->param(
-        enabled   => $config->{enabled},
+        enabled         => $config->{enabled},
+        delivery_method => $config->{delivery_method},
         libraries => \@library_rows,
         errors    => \@errors,
         saved     => $saved,

@@ -37,8 +37,9 @@
             <div class="alert alert-info">
                 <p>
                     Hold slips are delivered as HTML email attachments
-                    through Koha's message queue. Delivery timing depends
-                    on the message queue processing schedule.
+                    to the item's holding library printer. Depending on
+                    your configuration, emails are sent immediately or
+                    processed through Koha's scheduled message queue.
                 </p>
                 <p>
                     Customize the automatic hold placement slip
@@ -110,14 +111,53 @@
                     </ol>
                 </fieldset>
 
+                <fieldset class="rows">
+                    <legend>Email delivery</legend>
+
+                    <ol>
+                        <li>
+                            <label for="delivery_method">
+                                Delivery method:
+                            </label>
+
+                            <select name="delivery_method"
+                                    id="delivery_method">
+                                [% IF delivery_method == 'immediate' %]
+                                    <option value="queued">
+                                        Use Koha's message queue
+                                    </option>
+                                    <option value="immediate" selected="selected">
+                                        Send immediately
+                                    </option>
+                                [% ELSE %]
+                                    <option value="queued" selected="selected">
+                                        Use Koha's message queue
+                                    </option>
+                                    <option value="immediate">
+                                        Send immediately
+                                    </option>
+                                [% END %]
+                            </select>
+
+                            <div class="hint">
+                                Immediate delivery attempts to send the
+                                hold slip email when an item-level hold
+                                is placed. Queued delivery waits for
+                                Koha's process_message_queue cron job.
+                            </div>
+                        </li>
+                    </ol>
+                </fieldset>
+
                 <fieldset>
                     <legend>Library printer configuration</legend>
 
                     <p>
                         Enter the email address associated with each
-                        library's printer. Hold slips will be sent to
-                        the printer configured for the hold's pickup
-                        library.
+                        library's printer. Hold slips are generated
+                        for item-level holds and sent to the printer
+                        configured for the item's current holding
+                        library. Title-level holds are not processed.
                     </p>
 
                     <p>

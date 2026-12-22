@@ -33,6 +33,15 @@ my $library = $builder->build_object({
     },
 });
 
+my $holding = $builder->build_object({
+    class => 'Koha::Libraries',
+    value => {
+        branchname       => 'Test Holding Library',
+        branchemail      => 'holding@example.invalid',
+        branchreturnpath => 'holding@example.invalid',
+    },
+});
+
 my $patron = $builder->build_object({
     class => 'Koha::Patrons',
 });
@@ -42,14 +51,20 @@ my $biblio = $builder->build_sample_biblio({
     author => 'Test Author',
 });
 
+my $item = $builder->build_sample_item({
+    biblionumber  => $biblio->biblionumber,
+    homebranch    => $library->branchcode,
+    holdingbranch => $holding->branchcode,
+});
+
 my $hold = $builder->build_object({
     class => 'Koha::Holds',
     value => {
         borrowernumber  => $patron->borrowernumber,
         biblionumber    => $biblio->biblionumber,
         branchcode      => $library->branchcode,
-        itemnumber      => undef,
-        item_level_hold => 0,
+        itemnumber      => $item->itemnumber,
+        item_level_hold => 1,
     },
 });
 
@@ -118,8 +133,8 @@ subtest 'Queued message metadata' => sub {
 
     is(
         $message->from_address,
-        $library->from_email_address,
-        'Pickup library sender selected'
+        $holding->from_email_address,
+        'Holding library sender selected'
     );
 
     ok(
